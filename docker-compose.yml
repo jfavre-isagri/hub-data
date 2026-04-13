@@ -1,0 +1,115 @@
+services:
+  api:
+    build:
+      context: .
+      dockerfile: src/HubData.Api/Dockerfile
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      ASPNETCORE_URLS: http://+:8080
+      HUBDATA_ACCESS_GRANT_KEY: local-dev-signing-key
+      Security__Jwt__Authority: http://localhost:8081/realms/hub-data
+      Security__Jwt__Audience: hub-data-api
+      Security__Jwt__MetadataAddress: http://keycloak:8080/realms/hub-data/.well-known/openid-configuration
+      HubData__Security__PublicBaseUrl: http://localhost:8080
+      Mongo__ConnectionString: mongodb://mongodb:27017
+      Mongo__DatabaseName: hubdata
+      Minio__Endpoint: minio:9000
+      Minio__AccessKey: minioadmin
+      Minio__SecretKey: minioadmin
+      Minio__BucketName: hub-data
+      Minio__UseSsl: false
+      Keycloak__Admin__BaseUrl: http://keycloak:8080
+      Keycloak__Admin__Realm: hub-data
+      Keycloak__Admin__AdminRealm: master
+      Keycloak__Admin__AdminClientId: admin-cli
+      Keycloak__Admin__AdminUsername: admin
+      Keycloak__Admin__AdminPassword: admin
+      Keycloak__Admin__BootstrapClientSecret: change-me
+      Vault__Enabled: false
+    ports:
+      - "8080:8080"
+    depends_on:
+      - mongodb
+      - minio
+      - keycloak
+      - vault
+
+  mongodb:
+    image: mongo:7.0
+    restart: unless-stopped
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongodb-data:/data/db
+
+  minio:
+    image: minio/minio:RELEASE.2026-02-14T12-51-52Z
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - minio-data:/data
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.1.2
+    command: start-dev --http-port=8080 --import-realm
+    environment:
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin
+      KC_HOSTNAME: localhost
+      KC_HOSTNAME_PORT: 8081
+      KC_HOSTNAME_STRICT: "false"
+    ports:
+      - "8081:8080"
+    volumes:
+      - ./ops/keycloak/hub-data-realm.json:/opt/keycloak/data/import/hub-data-realm.json:ro
+
+  keycloak-bootstrap:
+    image: curlimages/curl:8.12.1
+    depends_on:
+      - keycloak
+    entrypoint:
+      - sh
+      - -c
+      - |
+        until curl -fsS http://keycloak:8080/realms/hub-data/.well-known/openid-configuration; do sleep 2; done
+        echo Keycloak realm imported.
+
+  vault:
+    image: hashicorp/vault:1.18
+    cap_add:
+      - IPC_LOCK
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: root
+      VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+    ports:
+      - "8200:8200"
+
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./ops/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    depends_on:
+      - api
+
+  grafana:
+    image: grafana/grafana:11.5.2
+    ports:
+      - "3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: admin
+    depends_on:
+      - prometheus
+
+volumes:
+  mongodb-data:
+  minio-data:
