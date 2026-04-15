@@ -1,0 +1,51 @@
+%%mermaid 
+
+sequenceDiagram
+    participant COGI as COGI / Outil de Migration
+    participant Hub as Hub Data 
+    participant IDP_Hub as IDP Hub Data (IDP interne)
+    participant IDP_Bobbee as IDP Bobbee
+    participant Bobbee as API Bobbee
+
+    %% --- SIGNUP ---
+    COGI->>Hub: Demande de signup (création utilisateur)
+    Hub->>IDP_Hub: Transmet la requête signup
+    IDP_Hub-->>Hub: Confirmation de création
+    Hub-->>COGI: Signup réussi
+
+    %% --- SIGNIN ---
+    COGI->>Hub: Demande de signin (authentification)
+    Hub->>IDP_Hub: Vérifie les identifiants
+    IDP_Hub-->>Hub: Retourne un token JWT
+    Hub-->>COGI: Token JWT utilisateur
+
+    %% --- GENERATION EXPORT ---
+    COGI->>COGI: Génère l'objet à exporter
+
+    %% --- AUTH HUB DATA (client_credentials) ---
+    COGI->>Hub: Demande un token (client_credentials)
+    Hub->>IDP_Hub: Délégation authentification
+    IDP_Hub-->>Hub: Token JWT technique
+    Hub-->>COGI: Token JWT
+
+    %% --- PUSH IMPORT FILE ---
+    COGI->>Hub: Push du fichier d'import (JWT technique)
+    Hub-->>COGI: Retourne resourceId
+
+    %% --- GENERATION URL SECURISEE ---
+    COGI->>Hub: Génération URL temporaire sécurisée
+
+    %% --- AUTH BOBBEE (client_credentials) ---
+    COGI->>IDP_Bobbee: Demande un token (client_credentials)
+    IDP_Bobbee-->>COGI: Retourne un token JWT Bobbee
+
+    %% --- PUSH COMMANDE D'IMPORT ---
+    COGI->>Bobbee: Envoi commande d'import + URL sécurisée
+    Bobbee-->>COGI: Accusé de réception (async)
+
+    %% --- TRAITEMENT ASYNCHRONE ---
+    Bobbee->>Bobbee: Traitement import (asynchrone)
+
+    %% --- CONSOMMATION DE LA RESSOURCE ---
+    Bobbee->>Hub: Télécharge la ressource via URL sécurisée
+    Hub-->>Bobbee: Retourne le fichier d'import

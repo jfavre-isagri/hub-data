@@ -1,0 +1,257 @@
+# Vue dimensionnement
+:sectnumlevels: 4
+:toclevels: 4
+:sectnums: 4
+:toc: left
+:icons: font
+:toc-title: Sommaire
+
+====
+*Dernière modification* : _15/04/2026_
+
+*Date de la dernière revue globale* : _15/04/2026_
+
+*Statut du document* : _DRAFT_
+====
+
+## Introduction
+
+La vue dimensionnement propose un premier cadrage des besoins techniques de `Hub Data` à partir du cas d'usage de migration disponible dans le dépôt.
+
+Les autres vues du dossier sont accessibles link:./README.adoc[d'ici].
+
+Le glossaire du projet est disponible link:glossaire.adoc[ici].
+
+### Documentation de référence
+
+[cols="1,1,4,4"]
+|===
+|N°|Version|Titre/URL du document|Détail
+
+|1
+|2026-04
+|`src/HubData.Api/Controllers/ResourcesController.cs`
+|Limite de requête d'upload à 1 Gio
+
+|2
+|2026-04
+|`src/HubData.Application/Services/ResourceService.cs`
+|Utilisation de fichiers temporaires et compression gzip
+
+|3
+|2026-04
+|`docs/usecases/cogi_migration_flow.mmd`
+|Flux principal servant d'hypothèse de charge initiale
+|===
+
+## Non statué
+
+### Points nécessitant une étude complémentaire
+
+[cols="1,1,1,1,1"]
+|===
+|ID|Détail|Statut|Porteur du sujet|Échéance
+
+|D1
+|Volumétrie réelle des fichiers à migrer par jour et par tenant|TODO|Métier et intégration|Avant engagement de capacité
+
+|D2
+|Durée de conservation effective des ressources en ligne|TODO|Métier|Avant mise en production
+
+|D3
+|Profil de haute disponibilité attendu en production|TODO|Architecture et exploitation|Avant design final d'infrastructure
+|===
+
+### Hypothèses
+
+[cols="1,6"]
+|===
+|ID|Détail
+
+|HDIM1
+|Hypothèse de lancement : 10 000 fichiers déposés par jour ouvré en cumul sur l'ensemble des tenants.
+
+|HDIM2
+|Taille moyenne compressée retenue pour le dimensionnement initial : 7 Mio par fichier.
+
+|HDIM3
+|Rétention cible initiale des binaires en ligne : 30 jours.
+|===
+
+## Contraintes
+
+### Contraintes de stockage
+
+* la taille maximale d'une requête de dépôt est plafonnée à 1 Gio ;
+* le service utilise des fichiers temporaires locaux avant chargement dans le stockage objet ;
+* le volume disque local de l'API doit donc absorber plusieurs uploads concurrents en cours de traitement.
+
+### Contraintes de puissance de calcul
+
+Le calcul d'empreinte SHA-256 et la compression gzip sont réalisés dans l'API. Le besoin CPU est donc directement corrélé au nombre et à la taille des fichiers simultanément traités.
+
+### Contraintes sur la mémoire
+
+L'architecture doit rester principalement orientée flux. La mémoire ne doit pas être dimensionnante par rapport au disque temporaire ou au CPU.
+
+### Contraintes sur le réseau
+
+Le réseau doit supporter des transferts de binaires entre producteurs, API et stockage objet. Le trafic dominant est constitué des uploads et downloads de fichiers ; les échanges avec MongoDB et Keycloak restent légers.
+
+## Exigences
+
+### Exigences sur la volumétrie statique
+
+#### Métriques
+
+[cols="1,1,1,1,1,1,1"]
+|===
+|Métrique|Description|Mesurée ou Estimée ?|Valeur|Augmentation annuelle prévisionnelle (%)|Source|Détail/hypothèses
+
+|S1
+|Nombre de fichiers déposés par jour ouvré|Estimée|10 000|+20 %|Hypothèse projet|Charge initiale multi-tenant
+
+|S2
+|Taille moyenne compressée d'un fichier|Estimée|7 Mio|0 %|Hypothèse projet|Moyenne prudente pour import applicatif
+
+|S3
+|Durée de rétention des binaires|Estimée|30 jours|0 %|Cible applicative|À confirmer avec le métier
+
+|S4
+|Volume moyen des métadonnées MongoDB par ressource|Estimée|4 Kio|0 %|Code applicatif|Inclut index et champs techniques
+|===
+
+#### Estimation besoins de stockage
+
+[cols='1,1,1,1,1,1']
+|===
+|Donnée|Description|Taille unitaire|Nombre d'éléments à 5 ans|Taille totale|Augmentation annuelle
+
+|Objets MinIO en ligne
+|Fichiers compressés conservés 30 jours|7 Mio|300 000 simultanés|~ 2,0 Tio|+20 %
+
+|Métadonnées MongoDB des ressources
+|Enregistrements de ressources actifs|4 Kio|300 000 simultanés|~ 1,2 Gio|+20 %
+
+|Access grants
+|Autorisations temporaires et historique court|2 Kio|900 000 simultanés|~ 1,7 Gio|+20 %
+
+|Journaux applicatifs exploitables
+|Logs d'exploitation sur 90 jours|200 o / événement|Estimation dépendante du niveau de logs|TODO|À confirmer
+|===
+
+### Exigences sur la volumétrie dynamique
+
+#### Métriques
+
+[cols="1,1,1,1,1,1,1,1"]
+|===
+|Métrique|Description|Mesurée ou Estimée ?|Valeur|Augmentation annuelle prévisionnelle (%)|Saisonnalité|Source|Détail/hypothèses
+
+|DYN1
+|Part du trafic quotidien concentrée sur l'heure de pointe|Estimée|20 %|+0 %|3 pics journaliers|Hypothèse projet|Charge de bureau classique
+
+|DYN2
+|Nombre moyen de créations d'access grant par ressource|Estimée|1|+0 %|Même profil que les dépôts|Hypothèse projet|1 téléchargement attendu par fichier
+
+|DYN3
+|Nombre moyen de téléchargements par ressource|Estimée|1|+0 %|Décalage faible par rapport au dépôt|Hypothèse projet|URL à usage unique
+|===
+
+#### Estimation de la charge
+
+Avec 10 000 dépôts par jour ouvré et 20 % concentrés sur l'heure de pointe :
+
+* charge dépôt : `10 000 x 0,2 / 3 600 ~= 0,56 tps` ;
+* charge création d'access grant : `0,56 tps` ;
+* charge téléchargement : `0,56 tps`.
+
+Ces valeurs restent faibles en nombre de transactions, mais la charge utile est fortement dominée par la taille des fichiers. Le dimensionnement devra donc être validé en débit réseau et en capacité disque temporaire plutôt qu'en simple nombre de requêtes HTTP.
+
+### Exigences de temps de réponse
+
+#### Exigences de temps de réponse des API
+
+[cols='3,1,1,1']
+|===
+|Profil de sollicitation|Bon niveau|Niveau moyen|Niveau insuffisant
+
+|Création d'access grant
+|< 0,5 s|< 1 s|> 2 s
+
+|Suppression d'une ressource
+|< 1 s|< 2 s|> 5 s
+
+|Ouverture d'un téléchargement
+|< 1 s avant démarrage du flux|< 2 s|> 5 s
+|===
+
+Le temps de transfert complet d'un fichier dépend fortement de sa taille et du réseau. L'objectif de performance porte donc surtout sur le temps de prise en compte de la requête et de démarrage du flux.
+
+## Dimensionnement cible
+
+### Estimation des besoins en ressources par unité déployable
+
+[cols="2,1,1,3,2"]
+|===
+|Unité déployable|Besoin en (V)CPU par instance|Besoin mémoire par instance (Mio)|Périodes d'activité|Commentaires
+
+|`hub-data-api`
+|2 à 4
+|2048 à 4096
+|24/7|CPU et disque local impactés par compression et fichiers temporaires
+
+|`mongodb`
+|2
+|2048 à 4096
+|24/7|Charge faible en volume de requêtes mais besoin de persistance fiable
+
+|`minio`
+|2
+|2048
+|24/7|Capacité disque prioritaire
+
+|`keycloak`
+|2
+|2048
+|24/7|Charge faible mais composant critique pour l'authentification
+|===
+
+### Dimensionnement des machines
+
+[cols='1,3,1,1,1,1,1']
+|===
+|Zone|Type de machine|Nb de machines|Nb (V)CPU|Mémoire (Gio)|Disque interne (Gio)|Disque distant SAN (Gio)
+
+|Zone applicative
+|VM ou nœud conteneur hébergeant l'API
+|2
+|4
+|8
+|100|0
+
+|Zone données
+|Service MongoDB
+|1 à 3 selon HA|4|8|50|100
+
+|Zone objet
+|Service MinIO
+|1 à 4 selon HA|4|8|50|2500+
+
+|Zone identité
+|Service Keycloak
+|1 à 2 selon HA|2|4|30|0
+|===
+
+### Dimensionnement du stockage externe hors SAN
+
+[cols='1,3,3']
+|===
+|Nature|Taille (Gio)|Type(s) de machine utilisant ce partage
+
+|Stockage objet compatible S3
+|2500 minimum en cible initiale|MinIO / service objet managé
+
+|Espace de sauvegarde hors ligne
+|À définir|Exploitation
+|===

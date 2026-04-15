@@ -1,0 +1,90 @@
+# Glossaire des termes utilisés
+
+WARNING: Merci de respecter l'ordre alphabétique lors des éditions du document.
+
+## Termes en cours de discussion / à valider
+
+[cols="1e,4e,4e"]
+|=======================================================================
+|Terme |Signification | Commentaire
+
+|Purge fonctionnelle
+|Suppression planifiée des ressources et données techniques au terme de leur rétention cible
+|TODO : arbitrer les délais exacts par type de donnée et le mécanisme d'exécution
+|=======================================================================
+
+## Termes métier et organisationnels
+
+[cols="1e,4e,4e"]
+|=======================================================================
+|Terme |Signification |Commentaire
+
+|Bobbee
+|Application cible consommant une URL sécurisée Hub Data pour récupérer un fichier d'import
+|Système partenaire du flux de migration documenté dans `docs/usecases/cogi_migration_flow.mmd`
+
+|COGI
+|Outil ou service orchestrant un flux de migration et déposant les fichiers dans Hub Data
+|Client technique principal identifié dans le dépôt
+
+|Tenant
+|Entité logique d'isolation des données et des accès
+|Résolu à partir des claims JWT (`tenant_id`, `isagr_code`, `tenant`, `client_id`)
+|=======================================================================
+
+## Termes applicatifs
+
+[cols="1e,4e,4e"]
+|=======================================================================
+|Terme |Signification | Commentaire
+
+|Access grant
+|Autorisation de téléchargement temporaire, matérialisée par un enregistrement en base et un jeton signé
+|À usage limité dans le temps, consommé au téléchargement
+
+|Hub Data
+|Service central de stockage temporaire et de partage contrôlé de ressources
+|Application décrite par le présent dossier
+
+|Resource
+|Fichier stocké avec ses métadonnées, son empreinte et sa clé d'objet
+|Unicité portée par `resourceId`
+
+|URL sécurisée
+|URL de téléchargement contenant un jeton d'accès signé dans le paramètre `grant`
+|Générée par l'endpoint de création d'access grant
+|=======================================================================
+
+## Termes techniques
+
+[cols="1e,4e,4e"]
+|=======================================================================
+|Terme |Signification | Commentaire
+
+|Keycloak
+|Fournisseur d'identité OIDC utilisé pour l'authentification JWT et l'administration de comptes techniques
+|Supporte les rôles `hub-writer`, `hub-grant` et `hub-admin`
+
+|MinIO
+|Stockage objet compatible S3 utilisé pour persister les binaires compressés
+|Les objets sont rangés sous la forme `tenantId/resourceId.ext.gz`
+
+|MongoDB
+|Base documentaire utilisée pour les métadonnées de ressources et les access grants
+|Le dépôt crée ses index applicatifs au démarrage
+
+|OpenTelemetry
+|Cadre d'instrumentation utilisé pour les traces et métriques de l'API
+|Les métriques sont exposées vers Prometheus
+
+|Vault
+|Coffre de secrets pouvant fournir la clé de signature des access grants
+|Désactivé dans l'environnement local de référence
+|=======================================================================
+
+## Sources
+
+* `docker-compose.yml`
+* `ops/keycloak/hub-data-realm.json`
+* `src/HubData.Api/appsettings.json`
+* `src/HubData.Application/Models`
