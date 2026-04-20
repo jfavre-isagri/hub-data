@@ -62,7 +62,7 @@ public sealed class ResourceServiceTests
             new FakeContentInspector(),
             new FakeAccessGrantTokenService(),
             new FakeClock(),
-            Options.Create(new HubDataSecurityOptions { PublicBaseUrl = "http://localhost:8080" }));
+                Microsoft.Extensions.Options.Options.Create(new HubDataSecurityOptions { PublicBaseUrl = "http://localhost:8080" }));
     }
 
     private sealed class FakeRepository : ResourceRepositoryBase
@@ -82,6 +82,12 @@ public sealed class ResourceServiceTests
             return Task.FromResult(resource);
         }
 
+        public override Task<IEnumerable<ResourceRecord>> ListResourcesAsync(string tenantId, CancellationToken cancellationToken)
+        {
+            var resources = Resources.Values.Where(resource => string.Equals(resource.TenantId, tenantId, StringComparison.Ordinal));
+            return Task.FromResult<IEnumerable<ResourceRecord>>(resources);
+        }
+
         public override Task DeleteResourceAsync(string tenantId, string resourceId, CancellationToken cancellationToken)
         {
             Resources.Remove($"{tenantId}/{resourceId}");
@@ -98,6 +104,15 @@ public sealed class ResourceServiceTests
         {
             Grants.TryGetValue(grantId, out var grant);
             return Task.FromResult(grant);
+        }
+
+        public override Task<IEnumerable<AccessGrantRecord>> ListAccessGrantsAsync(string tenantId, string resourceId, CancellationToken cancellationToken)
+        {
+            var grants = Grants.Values.Where(grant =>
+                string.Equals(grant.TenantId, tenantId, StringComparison.Ordinal)
+                && string.Equals(grant.ResourceId, resourceId, StringComparison.Ordinal));
+
+            return Task.FromResult<IEnumerable<AccessGrantRecord>>(grants);
         }
 
         public override Task RevokeOutstandingAccessGrantsAsync(string tenantId, string resourceId, CancellationToken cancellationToken) => Task.CompletedTask;

@@ -32,8 +32,15 @@ builder.Services
 builder.Services.AddAuthorization(options =>
 {
     options.AddPolicy("resources.write", policy => policy.RequireAssertion(context => context.User.HasScopeOrRole("hub.resources.write", "hub-writer")));
+    options.AddPolicy("resources.read", policy => policy.RequireAssertion(context => context.User.HasScopeOrRole("hub.resources.read", "hub-reader")));
     options.AddPolicy("resources.grant", policy => policy.RequireAssertion(context => context.User.HasScopeOrRole("hub.resources.grant", "hub-grant")));
     options.AddPolicy("resources.delete", policy => policy.RequireAssertion(context => context.User.HasScopeOrRole("hub.resources.delete", "hub-admin")));
+    options.AddPolicy(
+        "identity.manage",
+        policy => policy.RequireAssertion(context =>
+            context.User.HasAnyScopeOrRole(
+                ["hub.identity.manage", "hub.resources.delete"],
+                ["hub-admin"])));
 });
 
 builder.Services.AddControllers();

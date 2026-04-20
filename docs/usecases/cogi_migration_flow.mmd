@@ -1,8 +1,7 @@
-%%mermaid 
-
 sequenceDiagram
     participant COGI as COGI / Outil de Migration
     participant Hub as Hub Data 
+    participant Storage as Storage Objet Hub Data
     participant IDP_Hub as IDP Hub Data (IDP interne)
     participant IDP_Bobbee as IDP Bobbee
     participant Bobbee as API Bobbee
@@ -22,30 +21,40 @@ sequenceDiagram
     %% --- GENERATION EXPORT ---
     COGI->>COGI: Génère l'objet à exporter
 
-    %% --- AUTH HUB DATA (client_credentials) ---
+    %% --- CONNEXION HUB DATA (client_credentials) ---
     COGI->>Hub: Demande un token (client_credentials)
     Hub->>IDP_Hub: Délégation authentification
     IDP_Hub-->>Hub: Token JWT technique
     Hub-->>COGI: Token JWT
 
-    %% --- PUSH IMPORT FILE ---
-    COGI->>Hub: Push du fichier d'import (JWT technique)
-    Hub-->>COGI: Retourne resourceId
+    %% --- PREPARATION PUSH VERS STORAGE OBJET ---
+    COGI->>Hub: Demande URL sécurisée de push
+    Hub-->>COGI: Retourne resourceId + URL de push sécurisée
 
-    %% --- GENERATION URL SECURISEE ---
-    COGI->>Hub: Génération URL temporaire sécurisée
+    %% --- PUSH DU FICHIER D'IMPORT ---
+    COGI->>Storage: Push du fichier d'import via URL de push sécurisée
+    Storage-->>COGI: Upload confirmé
 
     %% --- AUTH BOBBEE (client_credentials) ---
     COGI->>IDP_Bobbee: Demande un token (client_credentials)
     IDP_Bobbee-->>COGI: Retourne un token JWT Bobbee
 
-    %% --- PUSH COMMANDE D'IMPORT ---
-    COGI->>Bobbee: Envoi commande d'import + URL sécurisée
+    %% --- DECLENCHEMENT IMPORT CHEZ BOBBEE ---
+    COGI->>Bobbee: Envoi commande d'import + resourceId
     Bobbee-->>COGI: Accusé de réception (async)
+
+    %% --- AUTH BOBBEE AUPRES DU HUB DATA ---
+    Bobbee->>Hub: Demande un token (client_credentials)
+    Hub->>IDP_Hub: Délégation authentification Bobbee
+    IDP_Hub-->>Hub: Token JWT Bobbee
+    Hub-->>Bobbee: Token JWT Hub Data
+
+    %% --- GENERATION URL D'ACCES ET IMPORT ---
+    Bobbee->>Hub: Demande URL d'accès sécurisée pour resourceId
+    Hub-->>Bobbee: URL d'accès temporaire
+    Bobbee->>Storage: Télécharge le fichier via URL d'accès sécurisée
+    Storage-->>Bobbee: Retourne le fichier d'import
 
     %% --- TRAITEMENT ASYNCHRONE ---
     Bobbee->>Bobbee: Traitement import (asynchrone)
 
-    %% --- CONSOMMATION DE LA RESSOURCE ---
-    Bobbee->>Hub: Télécharge la ressource via URL sécurisée
-    Hub-->>Bobbee: Retourne le fichier d'import

@@ -67,6 +67,20 @@ public sealed class MongoResourceRepository : ResourceRepositoryBase
         await _accessGrants.UpdateManyAsync(filter, update, cancellationToken: cancellationToken);
     }
 
+    public override async Task<IEnumerable<ResourceRecord>> ListResourcesAsync(string tenantId, CancellationToken cancellationToken)
+    {
+        var filter = Builders<MongoResourceDocument>.Filter.Where(x => x.TenantId == tenantId);
+        var documents = await _resources.Find(filter).ToListAsync(cancellationToken);
+        return documents.Select(d => d.ToRecord());
+    }
+
+    public override async Task<IEnumerable<AccessGrantRecord>> ListAccessGrantsAsync(string tenantId, string resourceId, CancellationToken cancellationToken)
+    {
+        var filter = Builders<MongoAccessGrantDocument>.Filter.Where(x => x.TenantId == tenantId && x.ResourceId == resourceId);
+        var documents = await _accessGrants.Find(filter).ToListAsync(cancellationToken);
+        return documents.Select(d => d.ToRecord());
+    }
+
     private void EnsureIndexes()
     {
         var resourceIndexes = new[]

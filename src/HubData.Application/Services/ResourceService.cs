@@ -42,7 +42,7 @@ public sealed class ResourceService : IResourceService
         ValidateCommand(command);
 
         var now = _clock.UtcNow;
-        var resourceId = Guid.CreateVersion7().ToString("N");
+        var resourceId = Guid.NewGuid().ToString("N");
         var extension = Path.GetExtension(command.FileName);
         var objectKey = BuildObjectKey(command.TenantId, resourceId, extension);
         var rawTempPath = Path.GetTempFileName();
@@ -116,7 +116,7 @@ public sealed class ResourceService : IResourceService
         var now = _clock.UtcNow;
         var ttl = command.TimeToLive ?? TimeSpan.FromMinutes(_securityOptions.DefaultAccessGrantTtlMinutes);
         var grant = new AccessGrantRecord(
-            Guid.CreateVersion7().ToString("N"),
+            Guid.NewGuid().ToString("N"),
             command.TenantId,
             command.ResourceId,
             now,
@@ -164,6 +164,16 @@ public sealed class ResourceService : IResourceService
         await _storageClient.DeleteAsync(resource.StorageObjectKey, cancellationToken);
         await _repository.RevokeOutstandingAccessGrantsAsync(tenantId, resourceId, cancellationToken);
         await _repository.DeleteResourceAsync(tenantId, resourceId, cancellationToken);
+    }
+
+    public async Task<IEnumerable<ResourceRecord>> ListResourcesAsync(string tenantId, CancellationToken cancellationToken)
+    {
+        return await _repository.ListResourcesAsync(tenantId, cancellationToken);
+    }
+
+    public async Task<IEnumerable<AccessGrantRecord>> ListAccessGrantsAsync(string tenantId, string resourceId, CancellationToken cancellationToken)
+    {
+        return await _repository.ListAccessGrantsAsync(tenantId, resourceId, cancellationToken);
     }
 
     private static void ValidateCommand(StoreResourceCommand command)

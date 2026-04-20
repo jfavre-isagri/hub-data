@@ -9,7 +9,7 @@ services:
       HUBDATA_ACCESS_GRANT_KEY: local-dev-signing-key
       Security__Jwt__Authority: http://localhost:8081/realms/hub-data
       Security__Jwt__Audience: hub-data-api
-      Security__Jwt__MetadataAddress: http://keycloak:8080/realms/hub-data/.well-known/openid-configuration
+      Security__Jwt__MetadataAddress: http://host.docker.internal:8081/realms/hub-data/.well-known/openid-configuration
       HubData__Security__PublicBaseUrl: http://localhost:8080
       Mongo__ConnectionString: mongodb://mongodb:27017
       Mongo__DatabaseName: hubdata
@@ -43,7 +43,7 @@ services:
       - mongodb-data:/data/db
 
   minio:
-    image: minio/minio:RELEASE.2026-02-14T12-51-52Z
+    image: minio/minio:latest
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: minioadmin

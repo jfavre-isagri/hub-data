@@ -56,7 +56,7 @@ public sealed class ResourcesController : ControllerBase
             return Forbid();
         }
 
-        var ttl = request.TtlMinutes.HasValue ? TimeSpan.FromMinutes(request.TtlMinutes.Value) : null;
+        TimeSpan? ttl = request.TtlMinutes.HasValue ? TimeSpan.FromMinutes(request.TtlMinutes.Value) : null;
         var result = await _resourceService.CreateAccessGrantAsync(
             new CreateAccessGrantCommand(resourceId, _tenantContextAccessor.TenantId, _tenantContextAccessor.Subject ?? "unknown", request.Consumer, ttl),
             cancellationToken);
@@ -94,6 +94,48 @@ public sealed class ResourcesController : ControllerBase
 
         await _resourceService.DeleteAsync(_tenantContextAccessor.TenantId, resourceId, cancellationToken);
         return NoContent();
+    }
+
+    [HttpGet]
+    [Authorize(Policy = "resources.read")]
+    public async Task<ActionResult<ListResourcesResponse>> ListResourcesAsync(CancellationToken cancellationToken)
+    {
+        if (_tenantContextAccessor.TenantId is null)
+        {
+            return Forbid();
+        }
+
+        var resources = await _resourceService.ListResourcesAsync(_tenantContextAccessor.TenantId, cancellationToken);
+        var summary = resources.Select(r => new ResourceSummary(
+            r.ResourceId,
+            r.HumanName,
+            r.OriginalFileName,
+            r.DecompressedSize,
+            r.CreatedAtUtc
+        )).ToList();
+
+        return Ok(new ListResourcesResponse(summary));
+    }
+
+    [HttpGet("{resourceId}/access-grants")]
+    [Authorize(Policy = "resources.read")]
+    public async Task<ActionResult<ListAccessGrantsResponse>> ListAccessGrantsAsync(string resourceId, CancellationToken cancellationToken)
+    {
+        if (_tenantContextAccessor.TenantId is null)
+        {
+            return Forbid();
+        }
+
+        var grants = await _resourceService.ListAccessGrantsAsync(_tenantContextAccessor.TenantId, resourceId, cancellationToken);
+        var summary = grants.Select(g => new AccessGrantSummary(
+            g.GrantId,
+            g.Consumer ?? "unknown",
+            g.CreatedAtUtc,
+            g.ExpiresAtUtc,
+            g.Consumed
+        )).ToList();
+
+        return Ok(new ListAccessGrantsResponse(summary));
     }
 
     private static OptionalMetadata ParseOptionalMetadata(string? optionalMetadataJson)

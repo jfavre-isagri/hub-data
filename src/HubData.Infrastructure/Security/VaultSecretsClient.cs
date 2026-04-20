@@ -21,7 +21,7 @@ public sealed class VaultSecretsClient : SecretsClientBase
     public override async Task<string?> GetSecretAsync(string secretName, CancellationToken cancellationToken)
     {
         var secretPath = $"{_options.PathPrefix}/{secretName}";
-        var response = await _vaultClient.V1.Secrets.KeyValue.V2.ReadSecretAsync(secretPath, _options.MountPoint, cancellationToken: cancellationToken);
+        var response = await _vaultClient.V1.Secrets.KeyValue.V2.ReadSecretAsync(secretPath, mountPoint: _options.MountPoint);
         return response.Data.Data.TryGetValue("value", out var value) ? value?.ToString() : null;
     }
 }

@@ -11,7 +11,7 @@ public sealed class HmacAccessGrantTokenServiceTests
     [Fact]
     public async Task CreateAndValidateToken_RoundTripsPayload()
     {
-        var service = new HmacAccessGrantTokenService(new FakeSecretsClient(), new FakeClock(), Options.Create(new HubDataSecurityOptions()));
+        var service = new HmacAccessGrantTokenService(new FakeSecretsClient(), new FakeClock(), Microsoft.Extensions.Options.Options.Create(new HubDataSecurityOptions()));
         var grant = new AccessGrantRecord("grant-1", "tenant-a", "resource-1", new DateTimeOffset(2026, 4, 13, 10, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 4, 13, 10, 15, 0, TimeSpan.Zero), "tester", "bobbee", false, null);
 
         var token = await service.CreateTokenAsync(grant, CancellationToken.None);
@@ -25,7 +25,7 @@ public sealed class HmacAccessGrantTokenServiceTests
     [Fact]
     public async Task ValidateToken_RejectsExpiredToken()
     {
-        var service = new HmacAccessGrantTokenService(new FakeSecretsClient(), new FakeClock(), Options.Create(new HubDataSecurityOptions()));
+        var service = new HmacAccessGrantTokenService(new FakeSecretsClient(), new FakeClock(), Microsoft.Extensions.Options.Options.Create(new HubDataSecurityOptions()));
         var expiredGrant = new AccessGrantRecord("grant-2", "tenant-a", "resource-2", new DateTimeOffset(2026, 4, 13, 9, 0, 0, TimeSpan.Zero), new DateTimeOffset(2026, 4, 13, 9, 1, 0, TimeSpan.Zero), "tester", null, false, null);
         var token = await service.CreateTokenAsync(expiredGrant, CancellationToken.None);
 
