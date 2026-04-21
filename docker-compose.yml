@@ -7,9 +7,9 @@ services:
       ASPNETCORE_ENVIRONMENT: Development
       ASPNETCORE_URLS: http://+:8080
       HUBDATA_ACCESS_GRANT_KEY: local-dev-signing-key
-      Security__Jwt__Authority: http://localhost:8081/realms/hub-data
+      Security__Jwt__Authority: ""
       Security__Jwt__Audience: hub-data-api
-      Security__Jwt__MetadataAddress: http://host.docker.internal:8081/realms/hub-data/.well-known/openid-configuration
+      Security__Jwt__MetadataAddress: http://keycloak:8080/realms/hub-data/.well-known/openid-configuration
       HubData__Security__PublicBaseUrl: http://localhost:8080
       Mongo__ConnectionString: mongodb://mongodb:27017
       Mongo__DatabaseName: hubdata
@@ -60,8 +60,8 @@ services:
     environment:
       KEYCLOAK_ADMIN: admin
       KEYCLOAK_ADMIN_PASSWORD: admin
-      KC_HOSTNAME: localhost
-      KC_HOSTNAME_PORT: 8081
+      KC_HOSTNAME: keycloak
+      KC_HOSTNAME_PORT: 8080
       KC_HOSTNAME_STRICT: "false"
     ports:
       - "8081:8080"

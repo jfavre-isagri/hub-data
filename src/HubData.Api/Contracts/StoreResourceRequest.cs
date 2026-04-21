@@ -1,15 +1,9 @@
-using Microsoft.AspNetCore.Mvc;
-
 namespace HubData.Api.Contracts;
 
 public sealed class StoreResourceRequest
 {
-    [FromForm(Name = "humanName")]
-    public string HumanName { get; init; } = string.Empty;
-
-    [FromForm(Name = "optionalMetadataJson")]
-    public string? OptionalMetadataJson { get; init; }
-
-    [FromForm(Name = "file")]
-    public IFormFile File { get; init; } = default!;
+    public string Name { get; init; } = string.Empty;
+    public string FileName { get; init; } = string.Empty;
+    public string ContentType { get; init; } = "application/octet-stream";
+    public IReadOnlyDictionary<string, string>? Metadata { get; init; }
 }

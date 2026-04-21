@@ -1,3 +1,3 @@
 namespace HubData.Api.Contracts;
 
-public sealed record RotateTenantSecretRequest(string TenantId, string? NewSecret);
+public sealed record RotateTenantSecretRequest(string CurrentSecret, string NewSecret);

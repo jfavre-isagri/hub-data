@@ -13,7 +13,6 @@ public sealed class ResourceServiceTests
     {
         var service = CreateService();
         var largeValue = new string('a', 600);
-        await using var stream = new MemoryStream([1, 2, 3]);
 
         await Assert.ThrowsAsync<ArgumentException>(() => service.StoreAsync(
             new StoreResourceCommand(
@@ -22,7 +21,6 @@ public sealed class ResourceServiceTests
                 "migration.zip",
                 "application/zip",
                 new OptionalMetadata(new Dictionary<string, string> { ["note"] = largeValue }),
-                stream,
                 "tester"),
             CancellationToken.None));
     }
@@ -58,11 +56,13 @@ public sealed class ResourceServiceTests
         return new ResourceService(
             repository ?? new FakeRepository(),
             new FakeStorageClient(),
-            new FakeCompressionService(),
-            new FakeContentInspector(),
             new FakeAccessGrantTokenService(),
             new FakeClock(),
-                Microsoft.Extensions.Options.Options.Create(new HubDataSecurityOptions { PublicBaseUrl = "http://localhost:8080" }));
+                Microsoft.Extensions.Options.Options.Create(new HubDataSecurityOptions
+                {
+                    PublicBaseUrl = "http://localhost:8080",
+                    DefaultUploadUrlTtlMinutes = 15
+                }));
     }
 
     private sealed class FakeRepository : ResourceRepositoryBase
@@ -120,21 +120,9 @@ public sealed class ResourceServiceTests
 
     private sealed class FakeStorageClient : ObjectStorageClientBase
     {
-        public override Task UploadAsync(string objectKey, Stream content, string contentType, IDictionary<string, string> metadata, CancellationToken cancellationToken) => Task.CompletedTask;
+        public override Task<string> CreatePresignedUploadUrlAsync(string objectKey, TimeSpan timeToLive, CancellationToken cancellationToken) => Task.FromResult($"https://object-storage.local/{objectKey}?signature=fake");
         public override Task<Stream> OpenReadAsync(string objectKey, CancellationToken cancellationToken) => Task.FromResult<Stream>(new MemoryStream([1, 2, 3]));
         public override Task DeleteAsync(string objectKey, CancellationToken cancellationToken) => Task.CompletedTask;
-    }
-
-    private sealed class FakeCompressionService : CompressionServiceBase
-    {
-        public override string AlgorithmName => "gzip";
-        public override Task CompressAsync(Stream source, Stream destination, CancellationToken cancellationToken) => source.CopyToAsync(destination, cancellationToken);
-        public override Stream OpenDecompressionStream(Stream source) => source;
-    }
-
-    private sealed class FakeContentInspector : ContentInspectorBase
-    {
-        public override Task<ContentInspectionResult> InspectAsync(Stream content, CancellationToken cancellationToken) => Task.FromResult(new ContentInspectionResult(3, "abc", "SHA-256"));
     }
 
     private sealed class FakeAccessGrantTokenService : AccessGrantTokenServiceBase

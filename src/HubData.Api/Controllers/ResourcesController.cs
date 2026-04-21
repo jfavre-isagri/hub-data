@@ -1,4 +1,3 @@
-using System.Text.Json;
 using HubData.Api.Contracts;
 using HubData.Api.Security;
 using HubData.Application.Models;
@@ -23,31 +22,30 @@ public sealed class ResourcesController : ControllerBase
 
     [HttpPost]
     [Authorize(Policy = "resources.write")]
-    [RequestSizeLimit(1024L * 1024L * 1024L)]
-    public async Task<ActionResult<StoreResourceResponse>> StoreAsync([FromForm] StoreResourceRequest request, CancellationToken cancellationToken)
+    public async Task<ActionResult<StoreResourceResponse>> StoreAsync([FromBody] StoreResourceRequest request, CancellationToken cancellationToken)
     {
         if (_tenantContextAccessor.TenantId is null)
         {
             return Forbid();
         }
 
-        var optionalMetadata = ParseOptionalMetadata(request.OptionalMetadataJson);
-        await using var content = request.File.OpenReadStream();
+        var optionalMetadata = ParseOptionalMetadata(request.Metadata);
         var result = await _resourceService.StoreAsync(
             new StoreResourceCommand(
                 _tenantContextAccessor.TenantId,
-                request.HumanName,
-                request.File.FileName,
-                request.File.ContentType,
+                request.Name,
+                request.FileName,
+                request.ContentType,
                 optionalMetadata,
-                content,
                 _tenantContextAccessor.Subject ?? "unknown"),
             cancellationToken);
 
-        return Created($"/api/v1/resources/{result.ResourceId}", new StoreResourceResponse(result.ResourceId, result.CreatedAtUtc));
+        return Created(
+            $"/api/v1/resources/{result.ResourceId}",
+            new StoreResourceResponse(result.ResourceId, result.CreatedAtUtc, result.UploadUrl));
     }
 
-    [HttpPost("{resourceId}/access-grants")]
+    [HttpPost("{resourceId}/accesses")]
     [Authorize(Policy = "resources.grant")]
     public async Task<ActionResult<CreateAccessGrantResponse>> CreateAccessGrantAsync(string resourceId, [FromBody] CreateAccessGrantRequest request, CancellationToken cancellationToken)
     {
@@ -108,7 +106,7 @@ public sealed class ResourcesController : ControllerBase
         var resources = await _resourceService.ListResourcesAsync(_tenantContextAccessor.TenantId, cancellationToken);
         var summary = resources.Select(r => new ResourceSummary(
             r.ResourceId,
-            r.HumanName,
+            r.Name,
             r.OriginalFileName,
             r.DecompressedSize,
             r.CreatedAtUtc
@@ -117,7 +115,7 @@ public sealed class ResourcesController : ControllerBase
         return Ok(new ListResourcesResponse(summary));
     }
 
-    [HttpGet("{resourceId}/access-grants")]
+    [HttpGet("{resourceId}/accesses")]
     [Authorize(Policy = "resources.read")]
     public async Task<ActionResult<ListAccessGrantsResponse>> ListAccessGrantsAsync(string resourceId, CancellationToken cancellationToken)
     {
@@ -138,14 +136,13 @@ public sealed class ResourcesController : ControllerBase
         return Ok(new ListAccessGrantsResponse(summary));
     }
 
-    private static OptionalMetadata ParseOptionalMetadata(string? optionalMetadataJson)
+    private static OptionalMetadata ParseOptionalMetadata(IReadOnlyDictionary<string, string>? metadata)
     {
-        if (string.IsNullOrWhiteSpace(optionalMetadataJson))
+        if (metadata is null || metadata.Count == 0)
         {
             return OptionalMetadata.Empty;
         }
 
-        var data = JsonSerializer.Deserialize<Dictionary<string, string>>(optionalMetadataJson);
-        return new OptionalMetadata(data ?? new Dictionary<string, string>());
+        return new OptionalMetadata(new Dictionary<string, string>(metadata));
     }
 }

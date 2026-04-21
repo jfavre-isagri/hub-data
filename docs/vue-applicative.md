@@ -521,7 +521,7 @@ HubData.Api
 LE 
 	
 
-Création d'access grant via POST /api/v1/resources/{resourceId}/access-grants 
+Création d'access grant via POST /api/v1/resources/{resourceId}/accesses 
 
 3 
 	

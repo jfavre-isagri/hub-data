@@ -3,7 +3,7 @@ namespace HubData.Application.Models;
 public sealed record ResourceRecord(
     string ResourceId,
     string TenantId,
-    string HumanName,
+    string Name,
     string OriginalFileName,
     string Extension,
     string MimeType,

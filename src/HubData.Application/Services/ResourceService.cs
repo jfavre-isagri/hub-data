@@ -1,4 +1,3 @@
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using HubData.Application.Abstractions;
@@ -13,8 +12,6 @@ public sealed class ResourceService : IResourceService
     private const int OptionalMetadataLimitBytes = 500;
     private readonly IResourceRepository _repository;
     private readonly IObjectStorageClient _storageClient;
-    private readonly ICompressionService _compressionService;
-    private readonly IContentInspector _contentInspector;
     private readonly IAccessGrantTokenService _accessGrantTokenService;
     private readonly ISystemClock _clock;
     private readonly HubDataSecurityOptions _securityOptions;
@@ -22,16 +19,12 @@ public sealed class ResourceService : IResourceService
     public ResourceService(
         IResourceRepository repository,
         IObjectStorageClient storageClient,
-        ICompressionService compressionService,
-        IContentInspector contentInspector,
         IAccessGrantTokenService accessGrantTokenService,
         ISystemClock clock,
         IOptions<HubDataSecurityOptions> securityOptions)
     {
         _repository = repository;
         _storageClient = storageClient;
-        _compressionService = compressionService;
-        _contentInspector = contentInspector;
         _accessGrantTokenService = accessGrantTokenService;
         _clock = clock;
         _securityOptions = securityOptions.Value;
@@ -45,64 +38,26 @@ public sealed class ResourceService : IResourceService
         var resourceId = Guid.NewGuid().ToString("N");
         var extension = Path.GetExtension(command.FileName);
         var objectKey = BuildObjectKey(command.TenantId, resourceId, extension);
-        var rawTempPath = Path.GetTempFileName();
-        var compressedTempPath = Path.GetTempFileName();
+        var resource = new ResourceRecord(
+            resourceId,
+            command.TenantId,
+            command.Name,
+            command.FileName,
+            extension,
+            command.ContentType,
+            0,
+            "pending",
+            "none",
+            "none",
+            objectKey,
+            now,
+            new Dictionary<string, string>(command.OptionalMetadata.Values));
 
-        try
-        {
-            await using (var tempRaw = File.Create(rawTempPath))
-            {
-                await command.Content.CopyToAsync(tempRaw, cancellationToken);
-            }
+        await _repository.AddResourceAsync(resource, cancellationToken);
+        var uploadUrlTtl = TimeSpan.FromMinutes(_securityOptions.DefaultUploadUrlTtlMinutes);
+        var uploadUrl = await _storageClient.CreatePresignedUploadUrlAsync(objectKey, uploadUrlTtl, cancellationToken);
 
-            await using var rawInputForSignature = File.OpenRead(rawTempPath);
-            var inspection = await _contentInspector.InspectAsync(rawInputForSignature, cancellationToken);
-
-            await using (var rawInputForCompression = File.OpenRead(rawTempPath))
-            await using (var compressedOutput = File.Create(compressedTempPath))
-            {
-                await _compressionService.CompressAsync(rawInputForCompression, compressedOutput, cancellationToken);
-            }
-
-            await using var compressedInput = File.OpenRead(compressedTempPath);
-            await _storageClient.UploadAsync(
-                objectKey,
-                compressedInput,
-                "application/octet-stream",
-                new Dictionary<string, string>
-                {
-                    ["tenantId"] = command.TenantId,
-                    ["resourceId"] = resourceId,
-                    ["humanName"] = command.HumanName,
-                    ["compression"] = _compressionService.AlgorithmName,
-                    ["signatureAlgorithm"] = inspection.SignatureAlgorithm
-                },
-                cancellationToken);
-
-            var resource = new ResourceRecord(
-                resourceId,
-                command.TenantId,
-                command.HumanName,
-                command.FileName,
-                extension,
-                command.ContentType,
-                inspection.DecompressedSize,
-                inspection.Signature,
-                inspection.SignatureAlgorithm,
-                _compressionService.AlgorithmName,
-                objectKey,
-                now,
-                new Dictionary<string, string>(command.OptionalMetadata.Values));
-
-            await _repository.AddResourceAsync(resource, cancellationToken);
-
-            return new StoredResourceResult(resourceId, now);
-        }
-        finally
-        {
-            SafeDelete(rawTempPath);
-            SafeDelete(compressedTempPath);
-        }
+        return new StoredResourceResult(resourceId, now, uploadUrl);
     }
 
     public async Task<CreateAccessGrantResult> CreateAccessGrantAsync(CreateAccessGrantCommand command, CancellationToken cancellationToken)
@@ -148,9 +103,9 @@ public sealed class ResourceService : IResourceService
             throw new InvalidOperationException("The requested resource was not found.");
         }
 
-        var compressed = await _storageClient.OpenReadAsync(resource.StorageObjectKey, cancellationToken);
-        var decompressed = _compressionService.OpenDecompressionStream(compressed);
-        return new DownloadResourceResult(resource.ResourceId, decompressed, resource.OriginalFileName, resource.MimeType, resource.DecompressedSize);
+        var content = await _storageClient.OpenReadAsync(resource.StorageObjectKey, cancellationToken);
+        var contentSize = content.CanSeek ? content.Length : resource.DecompressedSize;
+        return new DownloadResourceResult(resource.ResourceId, content, resource.OriginalFileName, resource.MimeType, contentSize);
     }
 
     public async Task DeleteAsync(string tenantId, string resourceId, CancellationToken cancellationToken)
@@ -183,7 +138,7 @@ public sealed class ResourceService : IResourceService
             throw new ArgumentException("Tenant identifier is required.", nameof(command));
         }
 
-        if (string.IsNullOrWhiteSpace(command.HumanName))
+        if (string.IsNullOrWhiteSpace(command.Name))
         {
             throw new ArgumentException("Human-readable name is required.", nameof(command));
         }
@@ -211,20 +166,4 @@ public sealed class ResourceService : IResourceService
         return $"{tenantId}/{resourceId}{safeExtension}.gz";
     }
 
-    private static void SafeDelete(string path)
-    {
-        try
-        {
-            if (File.Exists(path))
-            {
-                File.Delete(path);
-            }
-        }
-        catch (IOException)
-        {
-        }
-        catch (UnauthorizedAccessException)
-        {
-        }
-    }
 }

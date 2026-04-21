@@ -85,14 +85,12 @@ public sealed class MongoResourceRepository : ResourceRepositoryBase
     {
         var resourceIndexes = new[]
         {
-            new CreateIndexModel<MongoResourceDocument>(Builders<MongoResourceDocument>.IndexKeys.Ascending(x => x.ResourceId), new CreateIndexOptions { Unique = true }),
             new CreateIndexModel<MongoResourceDocument>(Builders<MongoResourceDocument>.IndexKeys.Ascending(x => x.TenantId).Ascending(x => x.CreatedAtUtc)),
-            new CreateIndexModel<MongoResourceDocument>(Builders<MongoResourceDocument>.IndexKeys.Ascending(x => x.TenantId).Ascending(x => x.HumanName))
+            new CreateIndexModel<MongoResourceDocument>(Builders<MongoResourceDocument>.IndexKeys.Ascending(x => x.TenantId).Ascending(x => x.Name))
         };
 
         var grantIndexes = new[]
         {
-            new CreateIndexModel<MongoAccessGrantDocument>(Builders<MongoAccessGrantDocument>.IndexKeys.Ascending(x => x.GrantId), new CreateIndexOptions { Unique = true }),
             new CreateIndexModel<MongoAccessGrantDocument>(Builders<MongoAccessGrantDocument>.IndexKeys.Ascending(x => x.TenantId).Ascending(x => x.ResourceId).Ascending(x => x.ExpiresAtUtc))
         };
 
@@ -105,7 +103,7 @@ public sealed class MongoResourceRepository : ResourceRepositoryBase
         [BsonId]
         public string ResourceId { get; init; } = string.Empty;
         public string TenantId { get; init; } = string.Empty;
-        public string HumanName { get; init; } = string.Empty;
+        public string Name { get; init; } = string.Empty;
         public string OriginalFileName { get; init; } = string.Empty;
         public string Extension { get; init; } = string.Empty;
         public string MimeType { get; init; } = string.Empty;
@@ -120,7 +118,7 @@ public sealed class MongoResourceRepository : ResourceRepositoryBase
         public ResourceRecord ToRecord() => new(
             ResourceId,
             TenantId,
-            HumanName,
+            Name,
             OriginalFileName,
             Extension,
             MimeType,
@@ -136,7 +134,7 @@ public sealed class MongoResourceRepository : ResourceRepositoryBase
         {
             ResourceId = resource.ResourceId,
             TenantId = resource.TenantId,
-            HumanName = resource.HumanName,
+            Name = resource.Name,
             OriginalFileName = resource.OriginalFileName,
             Extension = resource.Extension,
             MimeType = resource.MimeType,

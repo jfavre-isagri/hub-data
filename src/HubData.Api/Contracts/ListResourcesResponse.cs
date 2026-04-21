@@ -4,7 +4,7 @@ public sealed record ListResourcesResponse(IEnumerable<ResourceSummary> Resource
 
 public sealed record ResourceSummary(
     string ResourceId,
-    string HumanName,
+    string Name,
     string OriginalFileName,
     long DecompressedSize,
     DateTimeOffset CreatedAtUtc);

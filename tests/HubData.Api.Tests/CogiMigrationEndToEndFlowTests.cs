@@ -1,5 +1,4 @@
 using System.Net.Http.Json;
-using System.Text;
 using HubData.Api.Contracts;
 using HubData.Application.Abstractions;
 using HubData.Application.Services;
@@ -54,22 +53,45 @@ public sealed class CogiMigrationEndToEndFlowTests : IClassFixture<WebApplicatio
         using var cogiClient = CreateAuthenticatedClient(TenantA, "cogi-e2e-bot");
         using var bobbeeClient = _factory.CreateClient();
 
-        var signupResponse = await cogiClient.PostAsJsonAsync(
-            "/api/v1/identity/users",
-            new CreateTenantUserRequest(TenantA, "e2e.user", "Secure#123", "e2e@example.com", "E2E", "User", "cogi-secret"));
-        signupResponse.EnsureSuccessStatusCode();
+        var createTenantResponse = await cogiClient.PostAsJsonAsync(
+            "/api/v1/tenants",
+            new CreateTenantRequest(TenantA, "cogi-secret"));
+        createTenantResponse.EnsureSuccessStatusCode();
+
+        var createUserResponse = await cogiClient.PostAsJsonAsync(
+            "/api/v1/users",
+            new CreateUserRequest("e2e.user", "Secure#123", "e2e@example.com", "E2E", "User"));
+        createUserResponse.EnsureSuccessStatusCode();
+
+        var createdUser = await createUserResponse.Content.ReadFromJsonAsync<CreateUserResponse>();
+        Assert.NotNull(createdUser);
+
+        var attachUserResponse = await cogiClient.PostAsJsonAsync(
+            $"/api/v1/tenants/{TenantA}/users",
+            new AttachUserToTenantRequest("cogi-secret", createdUser.UserId, null));
+        attachUserResponse.EnsureSuccessStatusCode();
 
         var userTokenResponse = await cogiClient.PostAsJsonAsync(
-            "/api/v1/identity/token",
-            new IssueAccessTokenRequest(TenantA, "password", "e2e.user", "Secure#123", null));
+            "/api/v1/token",
+            new IssueAccessTokenRequest(null, "password", "e2e.user", "Secure#123", null));
         userTokenResponse.EnsureSuccessStatusCode();
 
         var userToken = await userTokenResponse.Content.ReadFromJsonAsync<IssueAccessTokenResponse>();
         Assert.NotNull(userToken);
         Assert.NotEmpty(userToken.AccessToken);
 
+        var tenantUserTokenResponse = await cogiClient.PostAsJsonAsync(
+            "/api/v1/token",
+            new IssueAccessTokenRequest(TenantA, "password", "e2e.user", "Secure#123", null));
+        tenantUserTokenResponse.EnsureSuccessStatusCode();
+
+        var tenantUserToken = await tenantUserTokenResponse.Content.ReadFromJsonAsync<IssueAccessTokenResponse>();
+        Assert.NotNull(tenantUserToken);
+        Assert.NotEmpty(tenantUserToken.AccessToken);
+        Assert.NotEqual(userToken.AccessToken, tenantUserToken.AccessToken);
+
         var cogiTechnicalTokenResponse = await cogiClient.PostAsJsonAsync(
-            "/api/v1/identity/token",
+            "/api/v1/token",
             new IssueAccessTokenRequest(TenantA, "client_credentials", null, null, "cogi-secret"));
         cogiTechnicalTokenResponse.EnsureSuccessStatusCode();
 
@@ -78,8 +100,8 @@ public sealed class CogiMigrationEndToEndFlowTests : IClassFixture<WebApplicatio
         Assert.NotEmpty(cogiTechnicalToken.AccessToken);
 
         var rotateSecretResponse = await cogiClient.PostAsJsonAsync(
-            "/api/v1/identity/secret",
-            new RotateTenantSecretRequest(TenantA, "new-cogi-secret"));
+            $"/api/v1/tenants/{TenantA}/secret:rotate",
+            new RotateTenantSecretRequest("cogi-secret", "new-cogi-secret"));
         rotateSecretResponse.EnsureSuccessStatusCode();
 
         var rotatedSecret = await rotateSecretResponse.Content.ReadFromJsonAsync<RotateTenantSecretResponse>();
@@ -87,11 +109,16 @@ public sealed class CogiMigrationEndToEndFlowTests : IClassFixture<WebApplicatio
         Assert.Equal(TenantA, rotatedSecret.TenantId);
         Assert.Equal("new-cogi-secret", rotatedSecret.ClientSecret);
 
+        var oldSecretTokenResponse = await cogiClient.PostAsJsonAsync(
+            "/api/v1/token",
+            new IssueAccessTokenRequest(TenantA, "client_credentials", null, null, "cogi-secret"));
+        Assert.Equal(System.Net.HttpStatusCode.Unauthorized, oldSecretTokenResponse.StatusCode);
+
         const string payload = "{\"batch\":\"e2e-flow\"}";
         var resourceId = await UploadResourceAsync(cogiClient, "E2E package", "e2e.json", payload);
 
         var grantResponse = await cogiClient.PostAsJsonAsync(
-            $"/api/v1/resources/{resourceId}/access-grants",
+            $"/api/v1/resources/{resourceId}/accesses",
             new CreateAccessGrantRequest { Consumer = "bobbee-e2e-consumer", TtlMinutes = 20 });
         grantResponse.EnsureSuccessStatusCode();
 
@@ -99,8 +126,8 @@ public sealed class CogiMigrationEndToEndFlowTests : IClassFixture<WebApplicatio
         Assert.NotNull(grant);
 
         var bobbeeTechnicalTokenResponse = await cogiClient.PostAsJsonAsync(
-            "/api/v1/identity/token",
-            new IssueAccessTokenRequest(TenantA, "client_credentials", null, null, "bobbee-secret"));
+            "/api/v1/token",
+            new IssueAccessTokenRequest(TenantA, "client_credentials", null, null, "new-cogi-secret"));
         bobbeeTechnicalTokenResponse.EnsureSuccessStatusCode();
 
         var bobbeeTechnicalToken = await bobbeeTechnicalTokenResponse.Content.ReadFromJsonAsync<IssueAccessTokenResponse>();
@@ -124,7 +151,7 @@ public sealed class CogiMigrationEndToEndFlowTests : IClassFixture<WebApplicatio
         var resourceId = await UploadResourceAsync(cogiClient, "Security package", "security.json", "{\"secure\":true}");
 
         var grantResponse = await cogiClient.PostAsJsonAsync(
-            $"/api/v1/resources/{resourceId}/access-grants",
+            $"/api/v1/resources/{resourceId}/accesses",
             new CreateAccessGrantRequest { Consumer = "bobbee-security", TtlMinutes = 10 });
         grantResponse.EnsureSuccessStatusCode();
 
@@ -141,13 +168,17 @@ public sealed class CogiMigrationEndToEndFlowTests : IClassFixture<WebApplicatio
         Assert.Equal(System.Net.HttpStatusCode.Forbidden, wrongResourceDownloadResponse.StatusCode);
     }
 
-    private static async Task<string> UploadResourceAsync(HttpClient client, string humanName, string fileName, string payload)
+    private static async Task<string> UploadResourceAsync(HttpClient client, string name, string fileName, string payload)
     {
-        using var uploadRequest = new MultipartFormDataContent();
-        uploadRequest.Add(new StringContent(humanName), "humanName");
-        uploadRequest.Add(new StreamContent(new MemoryStream(Encoding.UTF8.GetBytes(payload))), "file", fileName);
-
-        var response = await client.PostAsync("/api/v1/resources", uploadRequest);
+        var response = await client.PostAsJsonAsync(
+            "/api/v1/resources",
+            new StoreResourceRequest
+            {
+                Name = name,
+                FileName = fileName,
+                ContentType = "application/json",
+                Metadata = new Dictionary<string, string> { ["payload"] = payload }
+            });
         response.EnsureSuccessStatusCode();
 
         var body = await response.Content.ReadFromJsonAsync<StoreResourceResponse>();

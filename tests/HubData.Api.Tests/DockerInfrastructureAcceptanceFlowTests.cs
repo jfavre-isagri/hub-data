@@ -1,6 +1,5 @@
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.Text;
 using System.Text.Json;
 using HubData.Api.Contracts;
 
@@ -34,40 +33,59 @@ public sealed class DockerInfrastructureAcceptanceFlowTests
         const string password = "P@ssword-123";
         var tenantClientSecret = $"secret-{Guid.NewGuid():N}";
 
-        var signupResponse = await PostAsJsonWithBearerAsync(
+        var createTenantResponse = await PostAsJsonWithBearerWithRetryAsync(
             apiClient,
-            "/api/v1/identity/users",
-            new CreateTenantUserRequest(
-                tenantId,
-                username,
-                password,
-                $"{username}@example.com",
-                "Docker",
-                "Acceptance",
-                tenantClientSecret),
-            bootstrapToken);
-        signupResponse.EnsureSuccessStatusCode();
+            "/api/v1/tenants",
+            new CreateTenantRequest(tenantId, tenantClientSecret),
+            bootstrapToken,
+            TimeSpan.FromSeconds(45));
+        createTenantResponse.EnsureSuccessStatusCode();
 
-        var createdUser = await signupResponse.Content.ReadFromJsonAsync<CreateTenantUserResponse>();
+        var createUserResponse = await PostAsJsonWithBearerWithRetryAsync(
+            apiClient,
+            "/api/v1/users",
+            new CreateUserRequest(username, password, $"{username}@example.com", "Docker", "Acceptance"),
+            bootstrapToken,
+            TimeSpan.FromSeconds(45));
+        createUserResponse.EnsureSuccessStatusCode();
+
+        var createdUser = await createUserResponse.Content.ReadFromJsonAsync<CreateUserResponse>();
         Assert.NotNull(createdUser);
-        Assert.Equal(tenantId, createdUser.TenantId);
+
+        var attachUserResponse = await PostAsJsonWithBearerWithRetryAsync(
+            apiClient,
+            $"/api/v1/tenants/{tenantId}/users",
+            new AttachUserToTenantRequest(tenantClientSecret, createdUser.UserId, null),
+            bootstrapToken,
+            TimeSpan.FromSeconds(45));
+        attachUserResponse.EnsureSuccessStatusCode();
 
         var passwordTokenResponse = await apiClient.PostAsJsonAsync(
-            "/api/v1/identity/token",
+            "/api/v1/token",
             new IssueAccessTokenRequest(
-                tenantId,
+                null,
                 "password",
                 username,
                 password,
-                tenantClientSecret));
+                null));
         passwordTokenResponse.EnsureSuccessStatusCode();
 
         var passwordToken = await passwordTokenResponse.Content.ReadFromJsonAsync<IssueAccessTokenResponse>();
         Assert.NotNull(passwordToken);
         Assert.NotEmpty(passwordToken.AccessToken);
 
+        var tenantPasswordTokenResponse = await apiClient.PostAsJsonAsync(
+            "/api/v1/token",
+            new IssueAccessTokenRequest(
+                tenantId,
+                "password",
+                username,
+                password,
+                null));
+        tenantPasswordTokenResponse.EnsureSuccessStatusCode();
+
         var technicalTokenResponse = await apiClient.PostAsJsonAsync(
-            "/api/v1/identity/token",
+            "/api/v1/token",
             new IssueAccessTokenRequest(
                 tenantId,
                 "client_credentials",
@@ -85,7 +103,7 @@ public sealed class DockerInfrastructureAcceptanceFlowTests
 
         var grantResponse = await PostAsJsonWithBearerAsync(
             apiClient,
-            $"/api/v1/resources/{resourceId}/access-grants",
+            $"/api/v1/resources/{resourceId}/accesses",
             new CreateAccessGrantRequest
             {
                 Consumer = "bobbee-docker-worker",
@@ -125,24 +143,28 @@ public sealed class DockerInfrastructureAcceptanceFlowTests
 
         var live = await apiClient.GetAsync("/health/live");
         live.EnsureSuccessStatusCode();
+        Assert.True(live.IsSuccessStatusCode);
 
         var ready = await apiClient.GetAsync("/health/ready");
         ready.EnsureSuccessStatusCode();
+        Assert.True(ready.IsSuccessStatusCode);
     }
 
     private static async Task<string> UploadResourceAsync(HttpClient apiClient, string bearerToken, string payload)
     {
-        using var multipart = new MultipartFormDataContent();
-        multipart.Add(new StringContent("Docker acceptance package"), "humanName");
-        multipart.Add(new StringContent("{\"source\":\"docker-e2e\"}"), "optionalMetadataJson");
-
-        var fileContent = new ByteArrayContent(Encoding.UTF8.GetBytes(payload));
-        fileContent.Headers.ContentType = new MediaTypeHeaderValue("application/json");
-        multipart.Add(fileContent, "file", "docker-flow.json");
-
         var request = new HttpRequestMessage(HttpMethod.Post, "/api/v1/resources")
         {
-            Content = multipart
+            Content = JsonContent.Create(new StoreResourceRequest
+            {
+                Name = "Docker acceptance package",
+                FileName = "docker-flow.json",
+                ContentType = "application/json",
+                Metadata = new Dictionary<string, string>
+                {
+                    ["source"] = "docker-e2e",
+                    ["payload"] = payload
+                }
+            })
         };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
 
@@ -162,6 +184,40 @@ public sealed class DockerInfrastructureAcceptanceFlowTests
         };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", bearerToken);
         return await client.SendAsync(request);
+    }
+
+    private static async Task<HttpResponseMessage> PostAsJsonWithBearerWithRetryAsync<T>(
+        HttpClient client,
+        string path,
+        T body,
+        string bearerToken,
+        TimeSpan timeout)
+    {
+        var startedAt = DateTimeOffset.UtcNow;
+        while (DateTimeOffset.UtcNow - startedAt < timeout)
+        {
+            var attempt = await PostAsJsonWithBearerAsync(client, path, body, bearerToken);
+            if (!IsTransientJwtKeyMiss(attempt))
+            {
+                return attempt;
+            }
+
+            attempt.Dispose();
+            await Task.Delay(TimeSpan.FromSeconds(2));
+        }
+
+        throw new TimeoutException($"JWT signing keys were not available for authenticated endpoint {path} within {timeout.TotalSeconds} seconds.");
+    }
+
+    private static bool IsTransientJwtKeyMiss(HttpResponseMessage response)
+    {
+        if (response.StatusCode != System.Net.HttpStatusCode.Unauthorized)
+        {
+            return false;
+        }
+
+        var challenge = string.Join("; ", response.Headers.WwwAuthenticate);
+        return challenge.Contains("signature key was not found", StringComparison.OrdinalIgnoreCase);
     }
 
     private static async Task<string> RequestClientCredentialsTokenAsync(HttpClient keycloakClient, string realm, string clientId, string clientSecret)

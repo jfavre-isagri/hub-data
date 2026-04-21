@@ -17,19 +17,18 @@ public sealed class MinioObjectStorageClient : ObjectStorageClientBase
         _options = options.Value;
     }
 
-    public override async Task UploadAsync(string objectKey, Stream content, string contentType, IDictionary<string, string> metadata, CancellationToken cancellationToken)
+    public override async Task<string> CreatePresignedUploadUrlAsync(string objectKey, TimeSpan timeToLive, CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         await EnsureBucketExistsAsync(cancellationToken);
 
-        var putObjectArgs = new PutObjectArgs()
+        var expirySeconds = (int)Math.Clamp(timeToLive.TotalSeconds, 1, 7 * 24 * 60 * 60);
+        var args = new PresignedPutObjectArgs()
             .WithBucket(_options.BucketName)
             .WithObject(objectKey)
-            .WithStreamData(content)
-            .WithObjectSize(content.Length)
-            .WithContentType(contentType)
-            .WithHeaders(metadata.ToDictionary(kv => $"x-amz-meta-{kv.Key}", kv => kv.Value));
+            .WithExpiry(expirySeconds);
 
-        await _client.PutObjectAsync(putObjectArgs, cancellationToken).ConfigureAwait(false);
+        return await _client.PresignedPutObjectAsync(args).ConfigureAwait(false);
     }
 
     public override async Task<Stream> OpenReadAsync(string objectKey, CancellationToken cancellationToken)

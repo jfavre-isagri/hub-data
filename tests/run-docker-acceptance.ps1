@@ -3,9 +3,13 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$testProjectPath = Join-Path $repoRoot "tests\HubData.Api.Tests\HubData.Api.Tests.csproj"
 
 Write-Host "Starting docker infrastructure for acceptance tests..."
 try {
+    Push-Location $repoRoot
+
     docker compose up -d --build mongodb minio keycloak keycloak-bootstrap vault api
     if ($LASTEXITCODE -ne 0) {
         throw "docker compose up failed."
@@ -33,11 +37,13 @@ try {
     }
 
     Write-Host "Running docker acceptance tests..."
-    dotnet test .\tests\HubData.Api.Tests\HubData.Api.Tests.csproj --filter "Category=DockerAcceptance"
+    dotnet test $testProjectPath --filter "Category=DockerAcceptance"
 }
 finally {
     if (-not $KeepUp) {
         Write-Host "Stopping docker infrastructure..."
         docker compose down
     }
+
+    Pop-Location
 }

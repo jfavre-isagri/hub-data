@@ -51,21 +51,9 @@ public sealed class CogiMigrationFlowTests : IClassFixture<WebApplicationFactory
     {
         using var client = CreateAuthenticatedClient(TestTenantId);
         
-        // Arrange: Create a test file to upload
         var testContent = "Sample migration data for COGI";
         var testFileName = "cogi_export.json";
-        using var content = new StringContent(testContent);
-        
-        // Act: Step 1 - Upload a resource (simulating COGI pushing migration data)
-        var multipartRequest = new MultipartFormDataContent();
-        multipartRequest.Add(new StringContent("COGI Migration Package"), "humanName");
-        multipartRequest.Add(new StreamContent(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(testContent))), "file", testFileName);
-        
-        var uploadResponse = await client.PostAsync("/api/v1/resources", multipartRequest);
-        uploadResponse.EnsureSuccessStatusCode();
-        
-        var uploadResult = await uploadResponse.Content.ReadFromJsonAsync<StoreResourceResponse>();
-        Assert.NotNull(uploadResult);
+        var uploadResult = await UploadResourceAsync(client, "COGI Migration Package", testFileName, testContent);
         var resourceId = uploadResult.ResourceId;
         
         Assert.NotNull(resourceId);
@@ -81,7 +69,7 @@ public sealed class CogiMigrationFlowTests : IClassFixture<WebApplicationFactory
         // Assert: Verify the uploaded resource appears in the list
         var uploadedResource = listResult.Resources.FirstOrDefault(r => r.ResourceId == resourceId);
         Assert.NotNull(uploadedResource);
-        Assert.Equal("COGI Migration Package", uploadedResource.HumanName);
+        Assert.Equal("COGI Migration Package", uploadedResource.Name);
         Assert.Equal(testFileName, uploadedResource.OriginalFileName);
         Assert.Equal(testContent.Length, uploadedResource.DecompressedSize);
     }
@@ -91,21 +79,9 @@ public sealed class CogiMigrationFlowTests : IClassFixture<WebApplicationFactory
     {
         using var client = CreateAuthenticatedClient(TestTenantId);
         
-        // Arrange: Create and upload a test file
         var testContent = "COGI migration data with access grants";
         var testFileName = "cogi_data_with_grants.json";
-        using var content = new StringContent(testContent);
-        
-        // Act: Step 1 - Upload resource
-        var multipartRequest = new MultipartFormDataContent();
-        multipartRequest.Add(new StringContent("COGI Data Package with Grants"), "humanName");
-        multipartRequest.Add(new StreamContent(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(testContent))), "file", testFileName);
-        
-        var uploadResponse = await client.PostAsync("/api/v1/resources", multipartRequest);
-        uploadResponse.EnsureSuccessStatusCode();
-        
-        var uploadResult = await uploadResponse.Content.ReadFromJsonAsync<StoreResourceResponse>();
-        Assert.NotNull(uploadResult);
+        var uploadResult = await UploadResourceAsync(client, "COGI Data Package with Grants", testFileName, testContent);
         var resourceId = uploadResult.ResourceId;
         
         // Act: Step 2 - Create an access grant for the resource (Bobbee accessing the data)
@@ -115,14 +91,14 @@ public sealed class CogiMigrationFlowTests : IClassFixture<WebApplicationFactory
             TtlMinutes = 60
         };
         
-        var grantResponse = await client.PostAsJsonAsync($"/api/v1/resources/{resourceId}/access-grants", grantRequest);
+        var grantResponse = await client.PostAsJsonAsync($"/api/v1/resources/{resourceId}/accesses", grantRequest);
         grantResponse.EnsureSuccessStatusCode();
         
         var grantResult = await grantResponse.Content.ReadFromJsonAsync<CreateAccessGrantResponse>();
         Assert.NotNull(grantResult);
         
         // Act: Step 3 - List all access grants for the resource
-        var listGrantsResponse = await client.GetAsync($"/api/v1/resources/{resourceId}/access-grants");
+        var listGrantsResponse = await client.GetAsync($"/api/v1/resources/{resourceId}/accesses");
         listGrantsResponse.EnsureSuccessStatusCode();
         
         var listGrantsResult = await listGrantsResponse.Content.ReadFromJsonAsync<ListAccessGrantsResponse>();
@@ -152,17 +128,9 @@ public sealed class CogiMigrationFlowTests : IClassFixture<WebApplicationFactory
         var uploadedResourceIds = new List<string>();
         
         // Act: Upload multiple resources
-        foreach (var (humanName, fileName, fileContent) in resources)
+        foreach (var (name, fileName, fileContent) in resources)
         {
-            var multipartRequest = new MultipartFormDataContent();
-            multipartRequest.Add(new StringContent(humanName), "humanName");
-            multipartRequest.Add(new StreamContent(new MemoryStream(System.Text.Encoding.UTF8.GetBytes(fileContent))), "file", fileName);
-            
-            var uploadResponse = await client.PostAsync("/api/v1/resources", multipartRequest);
-            uploadResponse.EnsureSuccessStatusCode();
-            
-            var uploadResultData = await uploadResponse.Content.ReadFromJsonAsync<StoreResourceResponse>();
-            Assert.NotNull(uploadResultData);
+            var uploadResultData = await UploadResourceAsync(client, name, fileName, fileContent);
             uploadedResourceIds.Add(uploadResultData.ResourceId);
         }
         
@@ -189,16 +157,35 @@ public sealed class CogiMigrationFlowTests : IClassFixture<WebApplicationFactory
                 Consumer = "bobbee-consumer",
                 TtlMinutes = 120
             };
-            var grantResponse = await client.PostAsJsonAsync($"/api/v1/resources/{resourceId}/access-grants", grantRequest);
+            var grantResponse = await client.PostAsJsonAsync($"/api/v1/resources/{resourceId}/accesses", grantRequest);
             grantResponse.EnsureSuccessStatusCode();
             
-            var grantsListResponse = await client.GetAsync($"/api/v1/resources/{resourceId}/access-grants");
+            var grantsListResponse = await client.GetAsync($"/api/v1/resources/{resourceId}/accesses");
             grantsListResponse.EnsureSuccessStatusCode();
             
             var grantsListResult = await grantsListResponse.Content.ReadFromJsonAsync<ListAccessGrantsResponse>();
             Assert.NotNull(grantsListResult);
             Assert.NotEmpty(grantsListResult.AccessGrants);
         }
+    }
+
+    private static async Task<StoreResourceResponse> UploadResourceAsync(HttpClient client, string name, string fileName, string payload)
+    {
+        var request = new StoreResourceRequest
+        {
+            Name = name,
+            FileName = fileName,
+            ContentType = "application/json",
+            Metadata = new Dictionary<string, string> { ["payload"] = payload }
+        };
+
+        var uploadResponse = await client.PostAsJsonAsync("/api/v1/resources", request);
+        uploadResponse.EnsureSuccessStatusCode();
+
+        var uploadResult = await uploadResponse.Content.ReadFromJsonAsync<StoreResourceResponse>();
+        Assert.NotNull(uploadResult);
+        Assert.False(string.IsNullOrWhiteSpace(uploadResult.UploadUrl));
+        return uploadResult;
     }
 }
 
@@ -212,12 +199,13 @@ file sealed class InMemoryResourceService : IResourceService
         var resourceId = Guid.NewGuid().ToString("N");
         var createdAt = DateTimeOffset.UtcNow;
         var key = $"{command.TenantId}/{resourceId}";
-        var decompressedSize = command.Content.Length;
+        var payload = command.OptionalMetadata.Values.TryGetValue("payload", out var value) ? value : string.Empty;
+        var decompressedSize = payload.Length;
 
         var record = new ResourceRecord(
             resourceId,
             command.TenantId,
-            command.HumanName,
+            command.Name,
             command.FileName,
             Path.GetExtension(command.FileName),
             command.ContentType,
@@ -240,7 +228,8 @@ file sealed class InMemoryResourceService : IResourceService
             resources.Add(record);
         }
 
-        return Task.FromResult(new StoredResourceResult(resourceId, createdAt));
+        var uploadUrl = $"https://object-storage.local/{key}?signature=fake";
+        return Task.FromResult(new StoredResourceResult(resourceId, createdAt, uploadUrl));
     }
 
     public Task<CreateAccessGrantResult> CreateAccessGrantAsync(CreateAccessGrantCommand command, CancellationToken cancellationToken)

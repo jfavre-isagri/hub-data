@@ -56,45 +56,83 @@ public sealed class CogiMigrationAcceptanceFlowTests : IClassFixture<WebApplicat
         using var cogiClient = CreateAuthenticatedClient(TenantA, "cogi-migration-bot");
         using var bobbeeClient = _factory.CreateClient();
 
-        var signupRequest = new CreateTenantUserRequest(
-            TenantA,
-            "alice.migration",
-            "P@ssw0rd!",
-            "alice@example.com",
-            "Alice",
-            "Migration",
-            "cogi-secret");
+        var createTenantResponse = await cogiClient.PostAsJsonAsync(
+            "/api/v1/tenants",
+            new CreateTenantRequest(TenantA, "cogi-secret"));
+        createTenantResponse.EnsureSuccessStatusCode();
 
-        var signupResponse = await cogiClient.PostAsJsonAsync("/api/v1/identity/users", signupRequest);
-        signupResponse.EnsureSuccessStatusCode();
+        var createdTenant = await createTenantResponse.Content.ReadFromJsonAsync<CreateTenantResponse>();
+        Assert.NotNull(createdTenant);
+        Assert.Equal(TenantA, createdTenant.TenantId);
 
-        var createdUser = await signupResponse.Content.ReadFromJsonAsync<CreateTenantUserResponse>();
+        var createUserResponse = await cogiClient.PostAsJsonAsync(
+            "/api/v1/users",
+            new CreateUserRequest(
+                "alice.migration",
+                "P@ssw0rd!",
+                "alice@example.com",
+                "Alice",
+                "Migration"));
+        createUserResponse.EnsureSuccessStatusCode();
+
+        var createdUser = await createUserResponse.Content.ReadFromJsonAsync<CreateUserResponse>();
         Assert.NotNull(createdUser);
-        Assert.Equal(TenantA, createdUser.TenantId);
         Assert.NotEmpty(createdUser.UserId);
 
-        var signinRequest = new IssueAccessTokenRequest(
+        var attachResponse = await cogiClient.PostAsJsonAsync(
+            $"/api/v1/tenants/{TenantA}/users",
+            new AttachUserToTenantRequest("cogi-secret", createdUser.UserId, null));
+        attachResponse.EnsureSuccessStatusCode();
+
+        var attachedUser = await attachResponse.Content.ReadFromJsonAsync<AttachUserToTenantResponse>();
+        Assert.NotNull(attachedUser);
+        Assert.Equal(TenantA, attachedUser.TenantId);
+
+        var globalSigninRequest = new IssueAccessTokenRequest(
+            null,
+            "password",
+            "alice.migration",
+            "P@ssw0rd!",
+            null);
+
+        var globalSigninResponse = await cogiClient.PostAsJsonAsync("/api/v1/token", globalSigninRequest);
+        globalSigninResponse.EnsureSuccessStatusCode();
+
+        var globalToken = await globalSigninResponse.Content.ReadFromJsonAsync<IssueAccessTokenResponse>();
+        Assert.NotNull(globalToken);
+        Assert.NotEmpty(globalToken.AccessToken);
+
+        var tenantSigninRequest = new IssueAccessTokenRequest(
             TenantA,
             "password",
             "alice.migration",
             "P@ssw0rd!",
             null);
 
-        var signinResponse = await cogiClient.PostAsJsonAsync("/api/v1/identity/token", signinRequest);
+        var signinResponse = await cogiClient.PostAsJsonAsync("/api/v1/token", tenantSigninRequest);
         signinResponse.EnsureSuccessStatusCode();
 
         var token = await signinResponse.Content.ReadFromJsonAsync<IssueAccessTokenResponse>();
         Assert.NotNull(token);
         Assert.NotEmpty(token.AccessToken);
         Assert.Equal("Bearer", token.TokenType);
+        Assert.NotEqual(globalToken.AccessToken, token.AccessToken);
 
         const string payload = "{\"resources\":[{\"id\":\"r-1\"}],\"user\":\"alice.migration\"}";
-        using var uploadRequest = new MultipartFormDataContent();
-        uploadRequest.Add(new StringContent("COGI user migration package"), "humanName");
-        uploadRequest.Add(new StringContent("{\"origin\":\"cogi\",\"target\":\"bobbee\"}"), "optionalMetadataJson");
-        uploadRequest.Add(new StreamContent(new MemoryStream(Encoding.UTF8.GetBytes(payload))), "file", "migration.json");
-
-        var uploadResponse = await cogiClient.PostAsync("/api/v1/resources", uploadRequest);
+        var uploadResponse = await cogiClient.PostAsJsonAsync(
+            "/api/v1/resources",
+            new StoreResourceRequest
+            {
+                Name = "COGI user migration package",
+                FileName = "migration.json",
+                ContentType = "application/json",
+                Metadata = new Dictionary<string, string>
+                {
+                    ["origin"] = "cogi",
+                    ["target"] = "bobbee",
+                    ["payload"] = payload
+                }
+            });
         uploadResponse.EnsureSuccessStatusCode();
 
         var stored = await uploadResponse.Content.ReadFromJsonAsync<StoreResourceResponse>();
@@ -106,7 +144,7 @@ public sealed class CogiMigrationAcceptanceFlowTests : IClassFixture<WebApplicat
         var resources = await resourcesResponse.Content.ReadFromJsonAsync<ListResourcesResponse>();
         Assert.NotNull(resources);
         var uploadedResource = resources.Resources.Single(r => r.ResourceId == stored.ResourceId);
-        Assert.Equal("COGI user migration package", uploadedResource.HumanName);
+        Assert.Equal("COGI user migration package", uploadedResource.Name);
         Assert.Equal("migration.json", uploadedResource.OriginalFileName);
         Assert.Equal(payload.Length, uploadedResource.DecompressedSize);
 
@@ -116,14 +154,14 @@ public sealed class CogiMigrationAcceptanceFlowTests : IClassFixture<WebApplicat
             TtlMinutes = 30
         };
 
-        var grantResponse = await cogiClient.PostAsJsonAsync($"/api/v1/resources/{stored.ResourceId}/access-grants", grantRequest);
+        var grantResponse = await cogiClient.PostAsJsonAsync($"/api/v1/resources/{stored.ResourceId}/accesses", grantRequest);
         grantResponse.EnsureSuccessStatusCode();
 
         var grant = await grantResponse.Content.ReadFromJsonAsync<CreateAccessGrantResponse>();
         Assert.NotNull(grant);
         Assert.Equal(stored.ResourceId, grant.ResourceId);
 
-        var grantsResponse = await cogiClient.GetAsync($"/api/v1/resources/{stored.ResourceId}/access-grants");
+        var grantsResponse = await cogiClient.GetAsync($"/api/v1/resources/{stored.ResourceId}/accesses");
         grantsResponse.EnsureSuccessStatusCode();
 
         var grants = await grantsResponse.Content.ReadFromJsonAsync<ListAccessGrantsResponse>();
@@ -175,13 +213,17 @@ public sealed class CogiMigrationAcceptanceFlowTests : IClassFixture<WebApplicat
         Assert.DoesNotContain(tenantBResources.Resources, resource => resource.ResourceId == tenantAResourceId);
     }
 
-    private static async Task<string> UploadResourceAsync(HttpClient client, string humanName, string fileName, string payload)
+    private static async Task<string> UploadResourceAsync(HttpClient client, string name, string fileName, string payload)
     {
-        using var uploadRequest = new MultipartFormDataContent();
-        uploadRequest.Add(new StringContent(humanName), "humanName");
-        uploadRequest.Add(new StreamContent(new MemoryStream(Encoding.UTF8.GetBytes(payload))), "file", fileName);
-
-        var response = await client.PostAsync("/api/v1/resources", uploadRequest);
+        var response = await client.PostAsJsonAsync(
+            "/api/v1/resources",
+            new StoreResourceRequest
+            {
+                Name = name,
+                FileName = fileName,
+                ContentType = "application/json",
+                Metadata = new Dictionary<string, string> { ["payload"] = payload }
+            });
         response.EnsureSuccessStatusCode();
 
         var body = await response.Content.ReadFromJsonAsync<StoreResourceResponse>();
@@ -197,20 +239,18 @@ internal sealed class InMemoryAcceptanceResourceService : IResourceService
     private readonly Dictionary<string, List<AccessGrantSnapshot>> _grantsByResource = new(StringComparer.Ordinal);
     private readonly Dictionary<string, AccessGrantSnapshot> _grantsByToken = new(StringComparer.Ordinal);
 
-    public async Task<StoredResourceResult> StoreAsync(StoreResourceCommand command, CancellationToken cancellationToken)
+    public Task<StoredResourceResult> StoreAsync(StoreResourceCommand command, CancellationToken cancellationToken)
     {
-        await using var buffer = new MemoryStream();
-        await command.Content.CopyToAsync(buffer, cancellationToken);
-
         var resourceId = Guid.NewGuid().ToString("N");
         var createdAt = DateTimeOffset.UtcNow;
-        var bytes = buffer.ToArray();
+        var payload = command.OptionalMetadata.Values.TryGetValue("payload", out var value) ? value : string.Empty;
+        var bytes = Encoding.UTF8.GetBytes(payload);
         var contentType = string.IsNullOrWhiteSpace(command.ContentType) ? "application/octet-stream" : command.ContentType;
 
         var snapshot = new ResourceSnapshot(
             resourceId,
             command.TenantId,
-            command.HumanName,
+            command.Name,
             command.FileName,
             contentType,
             createdAt,
@@ -222,7 +262,8 @@ internal sealed class InMemoryAcceptanceResourceService : IResourceService
             _resources[resourceId] = snapshot;
         }
 
-        return new StoredResourceResult(resourceId, createdAt);
+        var uploadUrl = $"https://object-storage.local/{command.TenantId}/{resourceId}?signature=fake";
+        return Task.FromResult(new StoredResourceResult(resourceId, createdAt, uploadUrl));
     }
 
     public Task<CreateAccessGrantResult> CreateAccessGrantAsync(CreateAccessGrantCommand command, CancellationToken cancellationToken)
@@ -320,7 +361,7 @@ internal sealed class InMemoryAcceptanceResourceService : IResourceService
                 .Select(resource => new ResourceRecord(
                     resource.ResourceId,
                     resource.TenantId,
-                    resource.HumanName,
+                    resource.Name,
                     resource.OriginalFileName,
                     Path.GetExtension(resource.OriginalFileName),
                     resource.ContentType,
@@ -370,7 +411,7 @@ internal sealed class InMemoryAcceptanceResourceService : IResourceService
     private sealed record ResourceSnapshot(
         string ResourceId,
         string TenantId,
-        string HumanName,
+        string Name,
         string OriginalFileName,
         string ContentType,
         DateTimeOffset CreatedAtUtc,
@@ -393,38 +434,110 @@ internal sealed class InMemoryAcceptanceResourceService : IResourceService
 internal sealed class InMemoryIdentityAdministrationClient : IdentityAdministrationClientBase
 {
     private readonly object _gate = new();
-    private readonly Dictionary<string, TenantUserSnapshot> _usersByTenantAndUsername = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, TenantSnapshot> _tenantsById = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, UserSnapshot> _usersById = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _userIdsByUsername = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, HashSet<string>> _tenantMembershipsByUserId = new(StringComparer.Ordinal);
 
     public override Task EnsureServiceAccountAsync(ServiceAccountBootstrapRequest request, CancellationToken cancellationToken)
     {
         return Task.CompletedTask;
     }
 
-    public override Task<CreateTenantUserResultModel> CreateTenantUserAsync(CreateTenantUserRequestModel request, CancellationToken cancellationToken)
+    public override Task<CreateTenantResultModel> CreateTenantAsync(CreateTenantRequestModel request, CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(request.TenantId) || string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrWhiteSpace(request.Password))
+        if (string.IsNullOrWhiteSpace(request.TenantId) || string.IsNullOrWhiteSpace(request.TenantSecret))
         {
-            throw new ArgumentException("TenantId, Username and Password are required.");
+            throw new ArgumentException("TenantId and TenantSecret are required.");
         }
 
-        var key = BuildUserKey(request.TenantId, request.Username);
         lock (_gate)
         {
-            if (_usersByTenantAndUsername.ContainsKey(key))
+            if (_tenantsById.ContainsKey(request.TenantId))
+            {
+                throw new InvalidOperationException("The tenant already exists.");
+            }
+
+            var snapshot = new TenantSnapshot(
+                request.TenantId,
+                request.TenantSecret,
+                $"client-{request.TenantId}");
+
+            _tenantsById[request.TenantId] = snapshot;
+
+            return Task.FromResult(new CreateTenantResultModel(snapshot.TenantId, snapshot.ClientId, snapshot.TenantSecret));
+        }
+    }
+
+    public override Task DeleteTenantAsync(string tenantId, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(tenantId))
+        {
+            throw new ArgumentException("TenantId is required.");
+        }
+
+        lock (_gate)
+        {
+            _tenantsById.Remove(tenantId);
+            foreach (var memberships in _tenantMembershipsByUserId.Values)
+            {
+                memberships.Remove(tenantId);
+            }
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public override Task<CreateUserResultModel> CreateUserAsync(CreateUserRequestModel request, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(request.Username) || string.IsNullOrWhiteSpace(request.Password))
+        {
+            throw new ArgumentException("Username and Password are required.");
+        }
+
+        lock (_gate)
+        {
+            if (_userIdsByUsername.ContainsKey(request.Username))
             {
                 throw new InvalidOperationException("The user already exists.");
             }
 
-            var snapshot = new TenantUserSnapshot(
-                Guid.NewGuid().ToString("N"),
-                request.TenantId,
-                request.Username,
-                request.Password,
-                $"client-{request.TenantId}");
+            var user = new UserSnapshot(Guid.NewGuid().ToString("N"), request.Username, request.Password);
+            _usersById[user.UserId] = user;
+            _userIdsByUsername[user.Username] = user.UserId;
+            _tenantMembershipsByUserId[user.UserId] = [];
 
-            _usersByTenantAndUsername[key] = snapshot;
+            return Task.FromResult(new CreateUserResultModel(user.UserId, user.Username));
+        }
+    }
 
-            return Task.FromResult(new CreateTenantUserResultModel(snapshot.UserId, snapshot.TenantId, snapshot.ClientId));
+    public override Task<AssignUserToTenantResultModel> AssignUserToTenantAsync(AssignUserToTenantRequestModel request, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(request.TenantId) || string.IsNullOrWhiteSpace(request.TenantSecret))
+        {
+            throw new ArgumentException("TenantId and TenantSecret are required.");
+        }
+
+        lock (_gate)
+        {
+            if (!_tenantsById.TryGetValue(request.TenantId, out var tenant))
+            {
+                throw new InvalidOperationException("The tenant does not exist.");
+            }
+
+            if (!string.Equals(tenant.TenantSecret, request.TenantSecret, StringComparison.Ordinal))
+            {
+                throw new UnauthorizedAccessException("Invalid tenant secret.");
+            }
+
+            var user = ResolveUserSnapshot(request.UserId, request.Username);
+            var memberships = _tenantMembershipsByUserId[user.UserId];
+            if (!memberships.Add(request.TenantId))
+            {
+                throw new InvalidOperationException("The user is already attached to the tenant.");
+            }
+
+            return Task.FromResult(new AssignUserToTenantResultModel(user.UserId, user.Username, request.TenantId, tenant.ClientId));
         }
     }
 
@@ -436,38 +549,90 @@ internal sealed class InMemoryIdentityAdministrationClient : IdentityAdministrat
             throw new ArgumentException("Unsupported grant type.");
         }
 
+        if (string.IsNullOrWhiteSpace(request.TenantId) && string.Equals(request.GrantType, "client_credentials", StringComparison.OrdinalIgnoreCase))
+        {
+            throw new ArgumentException("Global tokens only support the password grant.");
+        }
+
         if (string.Equals(request.GrantType, "password", StringComparison.OrdinalIgnoreCase))
         {
-            var key = BuildUserKey(request.TenantId, request.Username ?? string.Empty);
-
             lock (_gate)
             {
-                if (!_usersByTenantAndUsername.TryGetValue(key, out var user) || !string.Equals(user.Password, request.Password, StringComparison.Ordinal))
+                var user = ResolveUserSnapshot(userId: null, request.Username);
+                if (!string.Equals(user.Password, request.Password, StringComparison.Ordinal))
                 {
                     throw new UnauthorizedAccessException("Invalid username/password.");
+                }
+
+                if (!string.IsNullOrWhiteSpace(request.TenantId) && !_tenantMembershipsByUserId[user.UserId].Contains(request.TenantId))
+                {
+                    throw new UnauthorizedAccessException("User is not attached to the tenant.");
+                }
+            }
+        }
+        else
+        {
+            lock (_gate)
+            {
+                if (!_tenantsById.TryGetValue(request.TenantId!, out var tenant))
+                {
+                    throw new InvalidOperationException("The tenant does not exist.");
+                }
+
+                if (!string.Equals(tenant.TenantSecret, request.TenantSecret, StringComparison.Ordinal))
+                {
+                    throw new UnauthorizedAccessException("Invalid tenant secret.");
                 }
             }
         }
 
-        var token = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{request.TenantId}:{request.GrantType}:{request.Username ?? "service-account"}"));
+        var tokenScope = string.IsNullOrWhiteSpace(request.TenantId) ? "global" : request.TenantId;
+        var token = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{tokenScope}:{request.GrantType}:{request.Username ?? "service-account"}"));
         return Task.FromResult(new AccessTokenResultModel(token, "Bearer", 3600, null, null, "hub.resources.read hub.resources.write hub.resources.grant"));
     }
 
     public override Task<RotateTenantClientSecretResultModel> RotateTenantClientSecretAsync(RotateTenantClientSecretRequestModel request, CancellationToken cancellationToken)
     {
-        var secret = string.IsNullOrWhiteSpace(request.NewSecret) ? Guid.NewGuid().ToString("N") : request.NewSecret;
-        return Task.FromResult(new RotateTenantClientSecretResultModel(request.TenantId, $"client-{request.TenantId}", secret));
+        lock (_gate)
+        {
+            if (!_tenantsById.TryGetValue(request.TenantId, out var tenant))
+            {
+                throw new InvalidOperationException("The tenant does not exist.");
+            }
+
+            if (!string.Equals(tenant.TenantSecret, request.CurrentSecret, StringComparison.Ordinal))
+            {
+                throw new UnauthorizedAccessException("Invalid tenant secret.");
+            }
+
+            var updatedTenant = tenant with { TenantSecret = request.NewSecret };
+            _tenantsById[request.TenantId] = updatedTenant;
+            return Task.FromResult(new RotateTenantClientSecretResultModel(request.TenantId, updatedTenant.ClientId, updatedTenant.TenantSecret));
+        }
     }
 
-    private static string BuildUserKey(string tenantId, string username)
+    private UserSnapshot ResolveUserSnapshot(string? userId, string? username)
     {
-        return $"{tenantId}:{username}";
+        if (!string.IsNullOrWhiteSpace(userId) && _usersById.TryGetValue(userId, out var byId))
+        {
+            return byId;
+        }
+
+        if (!string.IsNullOrWhiteSpace(username) && _userIdsByUsername.TryGetValue(username, out var resolvedUserId))
+        {
+            return _usersById[resolvedUserId];
+        }
+
+        throw new InvalidOperationException("The user does not exist.");
     }
 
-    private sealed record TenantUserSnapshot(
-        string UserId,
+    private sealed record TenantSnapshot(
         string TenantId,
-        string Username,
-        string Password,
+        string TenantSecret,
         string ClientId);
+
+    private sealed record UserSnapshot(
+        string UserId,
+        string Username,
+        string Password);
 }
